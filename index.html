@@ -1,4 +1,8 @@
-<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>:root{color-scheme:light}body{margin:0;font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
+<script src="firebase-config.js"></script>
+</head><body>
 <title>Zona Cero</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Special+Elite&display=swap">
@@ -931,14 +935,51 @@ function sendPresence(){
   var p=room.presence({x:Math.round(me.x),y:Math.round(me.y),hp:Math.round(me.hp),f:Math.round(me.face*100)/100,a:me.alive?1:0,n:me.atkN||0,c:me.skin,w:me.weapon,h:hs});
   if(p&&p.catch)p.catch(function(){});
 }
+/* ---------- conexión en línea ----------
+   1) Dentro de Claude: usa la sala de Claude.
+   2) En GitHub u otro sitio: usa Firebase Realtime Database (window.FIREBASE_URL, ver firebase-config.js). */
+function loadScript(src){return new Promise(function(res,rej){var el=document.createElement('script');el.src=src;el.onload=res;el.onerror=rej;document.head.appendChild(el);});}
+var netNote='';
+function makeFbBase(url){
+  var dbp=null;
+  function getDb(){
+    if(dbp)return dbp;
+    dbp=loadScript('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js').then(function(){return loadScript('https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js');}).then(function(){
+      var app=window.firebase.initializeApp({databaseURL:url});return window.firebase.database(app);
+    });
+    return dbp;
+  }
+  return {join:function(name){
+    return getDb().then(function(db){
+      var id=Math.random().toString(36).slice(2,10),ref=db.ref('zc/'+name),mine=ref.child(id),data={},peersObj={},lastJ='',lastT=0;
+      try{mine.onDisconnect().remove();}catch(_){}
+      ref.on('value',function(snap){peersObj=snap.val()||{};});
+      return {
+        name:name,
+        peers:function(){var out=[],k;for(k in peersObj){if(k===id||!peersObj[k])continue;out.push({peer:k,isMe:false,kind:'viewer',guest:false,presence:peersObj[k]});}return out;},
+        presence:function(patch){
+          var k;for(k in patch){if(patch[k]===null)delete data[k];else data[k]=patch[k];}
+          var j=JSON.stringify(data),now=Date.now();
+          if(j===lastJ&&now-lastT<1500)return Promise.resolve();
+          lastJ=j;lastT=now;return mine.set(data);
+        },
+        leave:function(){try{ref.off();mine.remove();}catch(_){}return Promise.resolve();}
+      };
+    });
+  }};
+}
 (function connect(){
+  function useFb(){
+    var url=window.FIREBASE_URL;
+    if(url&&/^https:\/\//.test(url)){baseRoom=makeFbBase(url);setInterval(sendPresence,90);}
+    else netNote='Falta configurar Firebase: pega tu databaseURL en firebase-config.js.';
+  }
   try{
-    if(!window.claude||!window.claude.use)return;
+    if(!window.claude||!window.claude.use){useFb();return;}
     window.claude.use('room').then(function(r){
-      baseRoom=r||null;
-      if(baseRoom)setInterval(sendPresence,90);
-    }).catch(function(){room=null;});
-  }catch(_){room=null;}
+      if(r){baseRoom=r;setInterval(sendPresence,90);}else useFb();
+    }).catch(function(){useFb();});
+  }catch(_){useFb();}
 })();
 function syncFriends(dt){
   var seen=new Set();
@@ -1395,7 +1436,7 @@ function lobTick(){
   var fr=o.length?o[0].presence||{}:null;
   $('slotFrS').textContent=!o.length?'Esperando…':((fr.c===1?'Personaje 2 · ':'Personaje 1 · ')+(rdy?'Listo':'No listo'));$('slotFr').dataset.r=rdy?'1':'0';
   var m='';
-  if(!o.length)m='Tu amigo todavía no entra. Si no aparece, revisa que tenga acceso al link (menú Compartir) y que escriba el mismo código.';
+  if(!o.length)m='Tu amigo todavía no entra. Si no aparece, revisa que escriba el mismo código (y que tenga acceso al juego).';
   else if(!lobReady)m='Tu amigo está en la sala. Cuando estés listo, toca "Estoy listo".';
   else if(!rdy)m='Esperando a que tu amigo esté listo…';
   if(lobReady&&rdy){if(cdEnd==null)cdEnd=Date.now()+3000;var left=Math.ceil((cdEnd-Date.now())/1000);m='¡Empieza en '+Math.max(0,left)+'!';if(left<=0){cdEnd=null;$('lobby').hidden=true;start();}}
@@ -1405,11 +1446,11 @@ function lobTick(){
 function joinRoom(){
   var code=normCode($('roomCode').value);
   if(code.length<3){roomMsg('Escribe un código de 3 a 8 letras o números, o toca "Generar".');return;}
-  if(!baseRoom||!baseRoom.join){roomMsg('No hay conexión en línea. Abre el link con tu sesión iniciada y con acceso al juego, o juega solo.');return;}
+  if(!baseRoom||!baseRoom.join){roomMsg(netNote||'No hay conexión en línea. Abre el link con tu sesión iniciada y con acceso al juego, o juega solo.');return;}
   roomMsg('Conectando…');$('bJoin').disabled=true;
   var done=false,to=setTimeout(function(){if(!done){$('bJoin').disabled=false;roomMsg('La sala no responde. Revisa tu conexión e intenta otra vez.');}},12000);
   baseRoom.join('zc-'+code).then(function(r){done=true;clearTimeout(to);$('bJoin').disabled=false;room=r;roomMsg('');showLobby(code);})
-  .catch(function(e){done=true;clearTimeout(to);$('bJoin').disabled=false;roomMsg(e&&e.code==='not_permitted'?'Este link no permite salas con tu cuenta. Pide acceso al dueño del juego (menú Compartir).':'No se pudo entrar a la sala. Intenta otra vez.');});
+  .catch(function(e){done=true;clearTimeout(to);$('bJoin').disabled=false;roomMsg(window.FIREBASE_URL&&!(e&&e.code)?'No se pudo conectar con Firebase. Revisa la URL de la base de datos y las reglas.':e&&e.code==='not_permitted'?'Este link no permite salas con tu cuenta. Pide acceso al dueño del juego (menú Compartir).':'No se pudo entrar a la sala. Intenta otra vez.');});
 }
 $('bGen').addEventListener('click',function(){$('roomCode').value=genCode().toUpperCase();roomMsg('Pásale este código a tu amigo y toca "Entrar a la sala".');});
 $('roomCode').addEventListener('input',function(){this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'');});
